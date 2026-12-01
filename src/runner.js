@@ -10,7 +10,7 @@ function childEnvironment(seed) {
   return env;
 }
 
-export async function measure(spec, cwd, seed, logPath, signal) {
+export async function measure(spec, cwd, seed, logPath, signal, onProgress) {
   signal?.throwIfAborted();
   const [program, ...args] = spec.command;
   const isWindows = process.platform === "win32";
@@ -41,7 +41,20 @@ export async function measure(spec, cwd, seed, logPath, signal) {
     if (bytes > 4 * 1024 * 1024) stop("Output exceeded 4 MiB");
     else list.push(chunk);
   }
-  child.stdout.on("data", chunk => collect(out, chunk));
+  let pending = "";
+  child.stdout.on("data", chunk => {
+    collect(out, chunk);
+    if (!onProgress || failure) return;
+    const lines = (pending + chunk.toString()).split("\n");
+    pending = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("DEEPML_PROGRESS ")) continue;
+      let point;
+      try { point = JSON.parse(line.slice("DEEPML_PROGRESS ".length)); } catch { continue; }
+      if (Number.isSafeInteger(point?.step) && point.step >= 0 && Number.isFinite(point.loss))
+        onProgress({ step: point.step, loss: point.loss });
+    }
+  });
   child.stderr.on("data", chunk => collect(err, chunk));
   child.on("error", error => { failure = error.message; });
   let code;

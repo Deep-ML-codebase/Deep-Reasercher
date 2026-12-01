@@ -1,0 +1,455 @@
+import { drawChart } from "./chart.js";
+const $ = (id) => document.getElementById(id);
+const num = (n) => (Number.isFinite(n) ? String(Number(n.toPrecision(5))) : "—");
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function option(value, label) {
+  return new Option(label, value);
+}
+async function api(path, body) {
+  const res = await fetch(
+    "/api/" + path,
+    body === undefined
+      ? {}
+      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+let workspace,
+  rows = [],
+  selected = null,
+  review = null,
+  job = null,
+  mode = "agent",
+  follow = true;
+let reviewSeq = 0,
+  searchSeq = 0,
+  compareSeq = 0,
+  stateSeq = 0,
+  lastState,
+  lastFinished,
+  lastChat,
+  searchTimer;
+function alertText(text) {
+  $("alert").hidden = !text;
+  $("alert").textContent = text;
+}
+function live() {
+  return follow && job?.status === "running" && job.mode !== "ask";
+}
+function busy() {
+  return job?.status === "running";
+}
+function settingsState() {
+  $("modelBtn").textContent = workspace.connected ? workspace.model : "Connect OpenRouter";
+  $("model").value = workspace.model;
+  $("key").placeholder = workspace.connected ? "Keep current key" : "sk-or-…";
+}
+function showDialog(id) {
+  const dlg = $(id);
+  dlg.querySelector(".dialog-error").textContent = "";
+  if (!dlg.open) dlg.showModal();
+}
+function selectMode(next) {
+  mode = next;
+  $("ideaMode").setAttribute("aria-pressed", mode === "agent");
+  $("askMode").setAttribute("aria-pressed", mode === "ask");
+  $("questionLabel").textContent =
+    mode === "agent"
+      ? "Experiment idea"
+      : selected
+        ? "Question about selected run"
+        : "Question about run history";
+  $("question").placeholder = mode === "agent" ? "What would you like to test?" : "Did this change help?";
+}
+function drawRuns() {
+  const list = $("runs");
+  list.replaceChildren();
+  if (!rows.length)
+    list.append(
+      node("p", $("search").value ? "No matching runs." : "Your comparisons will appear here.", "no-runs"),
+    );
+  for (const r of rows) {
+    const btn = node("button", null, "run");
+    btn.setAttribute("aria-current", r.id === selected && !live());
+    btn.append(
+      node("strong", r.idea || r.changes || r.protocol || r.id),
+      node("span", r.id + " · " + (r.statistics?.verdict ?? r.status), "run-meta"),
+    );
+    btn.onclick = () => selectRun(r.id).catch((e) => alertText(e.message));
+    list.append(btn);
+  }
+  const refs = rows.filter((r) => r.id !== selected && r.status === "complete");
+  $("compareCard").hidden = live() || !review?.statistics || !refs.length;
+  const previous = $("reference").value;
+  $("reference").replaceChildren(...refs.map((r) => option(r.id, (r.changes || r.metric) + " · " + r.id)));
+  if (refs.some((r) => r.id === previous)) $("reference").value = previous;
+}
+async function refreshHistory() {
+  const seq = ++searchSeq;
+  const data = await api("history?q=" + encodeURIComponent($("search").value));
+  if (seq !== searchSeq) return;
+  rows = data;
+  drawRuns();
+}
+async function selectRun(id) {
+  const seq = ++reviewSeq;
+  selected = id;
+  follow = false;
+  review = null;
+  compareSeq++;
+  $("compared").textContent = "";
+  alertText("");
+  drawRuns();
+  render();
+  const data = await api("review?id=" + encodeURIComponent(id));
+  if (seq !== reviewSeq) return;
+  review = data;
+  $("plotType").value = data.curves.length ? "curve" : "pairs";
+  selectMode(mode);
+  drawRuns();
+  render();
+}
+function paired() {
+  if (!live()) return review?.pairs ?? [];
+  const pairs = new Map();
+  for (const p of job.metrics) {
+    if (!pairs.has(p.seed)) pairs.set(p.seed, { seed: p.seed });
+    pairs.get(p.seed)[p.side] = p.value;
+  }
+  return [...pairs.values()];
+}
+function renderPlot() {
+  const curves = live() ? job.curves : (review?.curves ?? []);
+  const pairs = paired(),
+    curveMode = $("plotType").value === "curve";
+  const seedSelect = $("chartSeed"),
+    was = Number(seedSelect.value);
+  const seeds = [...new Set(curves.map((c) => c.seed))];
+  seedSelect.replaceChildren(...seeds.map((s) => option(s, "Seed " + s)));
+  if (seeds.includes(was)) seedSelect.value = String(was);
+  seedSelect.hidden = !curveMode || !seeds.length;
+  let series = { baseline: [], candidate: [] },
+    tableRows,
+    axis;
+  if (curveMode) {
+    const values = new Map();
+    for (const c of curves.filter((c) => c.seed === Number(seedSelect.value))) {
+      series[c.side] = c.points.map((p) => ({ x: p.step, y: p.loss }));
+      for (const p of c.points) {
+        if (!values.has(p.step)) values.set(p.step, {});
+        values.get(p.step)[c.side] = p.loss;
+      }
+    }
+    tableRows = [...values].sort((a, b) => a[0] - b[0]);
+    axis = "Training step";
+  } else {
+    pairs.forEach((p, i) => {
+      for (const side of ["baseline", "candidate"])
+        if (Number.isFinite(p[side])) series[side].push({ x: i, y: p[side] });
+    });
+    tableRows = pairs.map((p) => [p.seed, p]);
+    axis = "Seed";
+  }
+  drawChart($("chart"), series, axis, curveMode ? String : (i) => String(pairs[i]?.seed ?? ""));
+  $("emptyPlot").textContent = tableRows.length
+    ? ""
+    : live()
+      ? "Waiting for measurements…"
+      : !selected
+        ? "Start a comparison to see its measurements."
+        : curveMode
+          ? "This run has no recorded training curve."
+          : "No verified seed pairs available.";
+  $("tableDetails").hidden = !tableRows.length;
+  if ($("tableDetails").open) {
+    const table = node("table"),
+      row = table.insertRow();
+    for (const h of [axis, "Baseline", "Candidate"]) row.append(node("th", h));
+    for (const [v, p] of tableRows) {
+      const row = table.insertRow();
+      for (const text of [v, num(p.baseline), num(p.candidate)]) row.insertCell().textContent = text;
+    }
+    $("dataTable").replaceChildren(table);
+  }
+}
+function render() {
+  $("activity").hidden = !busy();
+  $("phase").textContent = busy() ? job.phase : "";
+  $("newBtn").disabled = busy() || !$("parameter").options.length;
+  $("sendBtn").disabled = busy();
+  const details = live() ? null : review,
+    pairs = paired();
+  $("runLabel").textContent = live()
+    ? (job.runId || "New run") + " · " + workspace.metric
+    : details
+      ? details.id + " · " + details.metric
+      : selected
+        ? "Loading saved run…"
+        : workspace?.metric || "";
+  const summary = $("summary");
+  summary.replaceChildren();
+  for (const side of ["baseline", "candidate"]) {
+    const values = pairs.map((p) => p[side]).filter(Number.isFinite);
+    const value = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+    const item = node("div");
+    item.append(
+      node("small", side === "baseline" ? "Baseline mean" : "Candidate mean"),
+      node("strong", num(value)),
+    );
+    summary.append(item);
+  }
+  const s = details?.statistics;
+  if (s) {
+    const div = node("div");
+    div.append(node("small", "Paired gain"), node("strong", num(s.meanGain)));
+    summary.append(div);
+  }
+  $("assessment").textContent = details?.assessment || "";
+  const box = $("review");
+  box.replaceChildren();
+  if (!details)
+    box.append(
+      node(
+        "p",
+        live()
+          ? "Review will be available when the run finishes."
+          : "Select a saved run to inspect its evidence.",
+      ),
+    );
+  else {
+    if (s) {
+      box.append(
+        node(
+          "p",
+          s.verdict +
+            " · " +
+            s.pairs +
+            " paired seeds · " +
+            (s.interval95
+              ? "95% interval " + s.interval95.map(num).join(" to ")
+              : "95% interval unavailable"),
+        ),
+      );
+      box.append(
+        node(
+          "p",
+          "Clears minimum gain of " +
+            num(s.minimumGain) +
+            ": " +
+            (s.worthwhile === null ? "uncertain" : s.worthwhile ? "yes" : "no"),
+        ),
+      );
+    }
+    if (details.error) box.append(node("p", details.error));
+    for (const f of details.findings) {
+      const item = node("div", null, "finding");
+      item.append(node("small", f.level + " · " + f.evidence.join(", ")), node("span", f.message));
+      box.append(item);
+    }
+    box.append(node("p", details.scope, "hint"));
+  }
+  $("edit").hidden = !job?.edit;
+  if (job?.edit)
+    $("edit").querySelector("pre").textContent =
+      job.edit.file + "\n\n− " + job.edit.before + "\n\n+ " + job.edit.after;
+  renderPlot();
+}
+async function poll() {
+  const seq = ++stateSeq;
+  const state = await api("state");
+  const signature = JSON.stringify(state);
+  if (seq !== stateSeq || signature === lastState) return;
+  lastState = signature;
+  const old = job;
+  job = state.job;
+  if (job?.status === "running" && job.id !== old?.id) {
+    follow = true;
+    $("plotType").value = "curve";
+  }
+  const chat = JSON.stringify(state.messages);
+  if (chat !== lastChat) {
+    lastChat = chat;
+    const list = $("messages");
+    list.replaceChildren();
+    for (const m of state.messages) {
+      const item = node("div", null, "bubble" + (m.role === "You" ? " user" : ""));
+      item.append(node("strong", m.role), node("span", m.text));
+      list.append(item);
+    }
+    if (!state.messages.length) {
+      const prompt = node("button", "Explain my latest result");
+      prompt.onclick = () => {
+        selectMode("ask");
+        $("question").value = "Explain the result and whether the gain is reliable.";
+        $("question").focus();
+      };
+      list.append(prompt);
+    }
+    list.scrollTop = list.scrollHeight;
+  }
+  if (job && !busy() && lastFinished !== job.id) {
+    lastFinished = job.id;
+    await refreshHistory();
+    if (follow && job.runId) await selectRun(job.runId);
+    if (job.status === "failed") alertText(job.phase);
+  }
+  drawRuns();
+  render();
+}
+function seedList() {
+  const input = $("seeds").value.trim();
+  if (!/^\d+(\s*,\s*\d+)*$/.test(input)) throw new Error("Enter comma-separated integer seeds.");
+  return input.split(",").map(Number);
+}
+function valueOptions() {
+  const name = $("parameter").value,
+    current = workspace.parameters[name];
+  $("value").replaceChildren(
+    ...(workspace.choices[name] || [])
+      .filter((v) => v !== current)
+      .map((v) => option(JSON.stringify(v), String(v))),
+  );
+  $("baselineValue").textContent = "Baseline value: " + String(current);
+}
+async function start(body) {
+  alertText("");
+  $("sendBtn").disabled = true;
+  $("newBtn").disabled = true;
+  try {
+    await api("start", body);
+    follow = true;
+    $("plotType").value = "curve";
+    await poll();
+  } finally {
+    render();
+  }
+}
+$("runForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = $("runBtn");
+  btn.disabled = true;
+  try {
+    await start({
+      mode: "compare",
+      parameter: $("parameter").value,
+      value: JSON.parse($("value").value),
+      seeds: seedList(),
+    });
+    $("newRun").close();
+  } catch (err) {
+    $("newRun").querySelector(".dialog-error").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+$("chat").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!workspace.connected) {
+    showDialog("config");
+    return;
+  }
+  try {
+    await start({
+      mode,
+      idea: $("question").value.trim(),
+      seeds: mode === "ask" ? undefined : seedList(),
+      runId: mode === "ask" ? selected : null,
+    });
+    $("question").value = "";
+  } catch (err) {
+    alertText(err.message);
+  }
+};
+$("settings").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    Object.assign(
+      workspace,
+      await api("settings", { model: $("model").value, key: $("key").value || undefined }),
+    );
+    $("key").value = "";
+    settingsState();
+    $("config").close();
+  } catch (err) {
+    $("config").querySelector(".dialog-error").textContent = err.message;
+  }
+};
+$("compareBtn").onclick = async () => {
+  const seq = ++compareSeq;
+  try {
+    const r = await api(
+      "comparison?first=" +
+        encodeURIComponent(selected) +
+        "&second=" +
+        encodeURIComponent($("reference").value),
+    );
+    if (seq === compareSeq)
+      $("compared").textContent =
+        "Selected candidate vs reference · " +
+        num(r.statistics.meanGain) +
+        " gain on " +
+        r.pairs.length +
+        " shared seeds · " +
+        r.statistics.verdict +
+        (r.statistics.interval95 ? " · 95% interval " + r.statistics.interval95.map(num).join(" to ") : "");
+  } catch (err) {
+    if (seq === compareSeq) $("compared").textContent = err.message;
+  }
+};
+$("reference").onchange = () => {
+  compareSeq++;
+  $("compared").textContent = "";
+};
+$("stopBtn").onclick = () => api("stop", { id: job.id }).catch((e) => alertText(e.message));
+for (const [id, accept] of [
+  ["accept", true],
+  ["decline", false],
+])
+  $(id).onclick = () =>
+    api("edit", { id: job.id, accept })
+      .then(poll)
+      .catch((e) => alertText(e.message));
+$("newBtn").onclick = () => showDialog("newRun");
+$("modelBtn").onclick = $("settingsBtn").onclick = () => showDialog("config");
+document.querySelectorAll(".close").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
+$("parameter").onchange = valueOptions;
+$("ideaMode").onclick = () => selectMode("agent");
+$("askMode").onclick = () => selectMode("ask");
+$("plotType").onchange = $("chartSeed").onchange = $("tableDetails").ontoggle = renderPlot;
+$("search").oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => refreshHistory().catch((e) => alertText(e.message)), 150);
+};
+async function init() {
+  workspace = await api("workspace");
+  $("project").textContent = workspace.project + " / Experiment";
+  settingsState();
+  $("parameter").replaceChildren(
+    ...Object.keys(workspace.choices)
+      .filter((k) => workspace.choices[k].some((v) => v !== workspace.parameters[k]))
+      .map((k) => option(k, k)),
+  );
+  valueOptions();
+  await refreshHistory();
+  await poll();
+  if (!selected && !busy() && rows.length) await selectRun(rows[0].id);
+  new ResizeObserver(renderPlot).observe($("chart").parentElement);
+}
+async function watch() {
+  try {
+    await poll();
+  } catch (err) {
+    alertText(err.message);
+  }
+  setTimeout(watch, busy() ? 350 : 1800);
+}
+init()
+  .then(watch)
+  .catch((e) => alertText(e.message));

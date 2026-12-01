@@ -7,6 +7,7 @@ import { compare, readProject, replay, withParameter } from "../src/compare.js";
 import { searchHistory } from "../src/history.js";
 import { reviewRun } from "../src/review.js";
 const help = `Deep-Reasercher
+  deep-reasercher ui [experiment-folder] [--port 4317] [--output <directory>]
   deep-reasercher demo [--seeds 11,22,33,44,55]
   deep-reasercher compare <baseline-folder> <candidate-folder> [--seeds 1,2,3]
   deep-reasercher agent <experiment-folder> --idea "..." --model <openrouter-model> [--seeds 1,2,3]
@@ -55,10 +56,19 @@ async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     seeds: { type: "string" }, output: { type: "string" }, model: { type: "string" },
     idea: { type: "string" }, help: { type: "boolean", short: "h" }, status: { type: "string" },
-    limit: { type: "string" }, json: { type: "boolean" }
+    limit: { type: "string" }, json: { type: "boolean" }, port: { type: "string" }
   } });
   const [command, ...args] = positionals;
   if (!command || values.help) { console.log(help); return; }
+  if (command === "ui") {
+    if (args.length > 1) throw new Error(help);
+    const { startWorkspace } = await import("../src/ui-server.js");
+    const server = await startWorkspace({ folder: args[0], output: values.output, port: Number(values.port ?? 4317) });
+    console.log("Deep-Reasercher is running at http://127.0.0.1:" + server.address().port);
+    process.once("SIGINT", () => server.shutdown());
+    process.once("SIGTERM", () => server.shutdown());
+    return;
+  }
   if (command === "history") {
     const rows = await searchHistory({ output: values.output, query: args.join(" "), status: values.status,
       limit: values.limit === undefined ? 20 : Number(values.limit) });

@@ -4,6 +4,31 @@ An open-source Pi research harness. Test an idea against a baseline, keep the co
 
 ## Run the example
 
+### Open the local browser workspace
+
+From a checkout with Node.js 22.19 or later, run:
+
+```sh
+npm ci
+npm run ui
+```
+
+Open **http://127.0.0.1:4317**. Click **New comparison**, choose a candidate parameter and matched seeds, and start the run. The bundled regression experiment works offline. Watch training loss per step or switch to held-out measurements across seeds. Select a saved run to see its confidence interval, evidence checks, and comparisons against other candidates tested from the same baseline on shared seeds.
+
+Use **Settings** to enter an OpenRouter key and model ID, or set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` before starting the server. **Test an idea** lets Pi propose one change and asks for approval before running edited source. **Ask results** reads saved evidence. The local server keeps the key and recent chat in memory. Model requests go to OpenRouter; measurements, snapshots and reports are saved to your local history.
+
+To use your own trusted experiment, run `npm run ui -- ./my-experiment`. The server loads its manifest and source on startup. Restart it to pick up file changes. Use `--port 4318` to change the port and `--output ./my-runs` to choose a history folder. The run continues if you refresh or close the tab while the local server is running. Stop the server with Ctrl+C.
+
+For a live training curve, print newline-delimited progress from your own experiment (flush stdout when buffering):
+
+```text
+DEEPML_PROGRESS {"step":1,"loss":0.42}
+```
+
+Progress is optional. Continue printing the final `DEEPML_METRIC` result for each seed and version. Existing runs still display their saved held-out results.
+
+### Run the CLI demo
+
 Install Node.js 22.19 or later and Git. In a terminal:
 
 ```sh

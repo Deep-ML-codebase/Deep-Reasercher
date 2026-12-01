@@ -26,7 +26,8 @@
   ],
   "scripts": {
     "test": "node --test",
-    "demo": "node bin/cli.js demo"
+    "demo": "node bin/cli.js demo",
+    "ui": "node bin/cli.js ui"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.6.1",

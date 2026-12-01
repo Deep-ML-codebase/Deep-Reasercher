@@ -45,7 +45,17 @@ export async function compare(baseline, candidate, { seeds = [1], output = ".dee
         try {
           onEvent({ type: "start", side, seed, dir });
           await saveProject(project, cwd);
-          pair[side] = await measure(project.spec, cwd, seed, path.join(dir, side + "-" + seed + ".log"), signal);
+          let points = [];
+          pair[side] = await measure(project.spec, cwd, seed, path.join(dir, side + "-" + seed + ".log"), signal, point => {
+            if (points.length && point.step <= points.at(-1).step) return;
+            if (points.length >= 512) points = points.filter((_, i) => i % 2 === 0);
+            points.push(point);
+            onEvent({ type: "progress", side, seed, point, dir });
+          });
+          if (points.length) {
+            report.curves ??= [];
+            report.curves.push({ seed, side, points });
+          }
           onEvent({ type: "metric", side, seed, value: pair[side], metric: spec.metric, dir });
         } finally { await rm(cwd, { recursive: true, force: true }); }
       }

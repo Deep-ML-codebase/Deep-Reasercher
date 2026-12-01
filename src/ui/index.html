@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deep-Reasercher · Local workspace</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><span class="mark" aria-hidden="true">∿</span>Deep-Reasercher</div>
+      <span class="local"><i></i>Local workspace</span
+      ><button id="settingsBtn" class="quiet">Settings</button>
+    </header>
+    <div class="shell">
+      <aside class="history">
+        <h2>Run history</h2>
+        <input id="search" type="search" aria-label="Search run history" placeholder="Search runs…" />
+        <div id="runs"></div>
+      </aside>
+      <main>
+        <div class="title">
+          <div>
+            <div id="project" class="eyebrow">Experiment</div>
+            <h1>Workbench</h1>
+          </div>
+          <button class="primary" id="newBtn">＋ New comparison</button>
+        </div>
+        <div id="alert" role="alert" hidden></div>
+        <div id="activity" class="activity" hidden>
+          <span class="pulse"></span><span id="phase" role="status"></span><button id="stopBtn">Stop</button>
+        </div>
+        <section class="card measure">
+          <div class="section-head">
+            <div>
+              <h2>Measurements</h2>
+              <div id="runLabel" class="meta"></div>
+            </div>
+            <select id="plotType" aria-label="Measurement view">
+              <option value="pairs">Held-out results</option>
+              <option value="curve">Training loss</option>
+            </select>
+          </div>
+          <div id="summary" class="summary"></div>
+          <div class="chart-tools">
+            <div class="legend">
+              <span><i></i>Baseline</span><span><i></i>Candidate</span>
+            </div>
+            <select id="chartSeed" aria-label="Training curve seed" hidden></select>
+          </div>
+          <div class="chart">
+            <canvas id="chart" role="img" aria-label="Baseline and candidate measurements"></canvas>
+            <div id="emptyPlot"></div>
+          </div>
+          <details id="tableDetails" hidden>
+            <summary>Measurement data</summary>
+            <div id="dataTable"></div>
+          </details>
+        </section>
+        <section class="card evidence">
+          <div class="section-head">
+            <h2>Result review</h2>
+            <span id="assessment" class="badge"></span>
+          </div>
+          <div id="review"></div>
+        </section>
+        <section id="compareCard" class="card" hidden>
+          <h2>Compare saved runs</h2>
+          <div class="inline">
+            <select id="reference" aria-label="Reference run"></select
+            ><button id="compareBtn">Compare</button>
+          </div>
+          <p id="compared" role="status"></p>
+        </section>
+      </main>
+      <aside class="pi">
+        <div class="pi-title">
+          <span class="pi-icon">π</span>
+          <h2>Research agent</h2>
+        </div>
+        <div class="mode" role="group" aria-label="Agent mode">
+          <button id="ideaMode" aria-pressed="true">Test an idea</button
+          ><button id="askMode" aria-pressed="false">Ask results</button>
+        </div>
+        <div id="messages" aria-live="polite"></div>
+        <div id="edit" class="edit" hidden>
+          <strong>Review Pi’s edit</strong>
+          <pre></pre>
+          <button id="accept">Approve &amp; run</button><button id="decline">Decline</button>
+        </div>
+        <form id="chat">
+          <label id="questionLabel" for="question">Experiment idea</label
+          ><textarea
+            id="question"
+            rows="3"
+            maxlength="4000"
+            placeholder="What would you like to test?"
+            required
+          ></textarea>
+          <div class="send-row">
+            <button type="button" id="modelBtn" class="model">OpenRouter</button
+            ><button id="sendBtn" class="primary">Send ↑</button>
+          </div>
+        </form>
+      </aside>
+    </div>
+    <dialog id="config">
+      <form id="settings">
+        <div class="section-head">
+          <h2>Agent settings</h2>
+          <button type="button" class="close" aria-label="Close settings">×</button>
+        </div>
+        <label for="model">OpenRouter model ID</label><input id="model" required maxlength="200" />
+        <label for="key">OpenRouter API key</label
+        ><input id="key" type="password" autocomplete="off" placeholder="sk-or-…" />
+        <p class="hint">
+          The local server keeps your key in memory for this session. Pi requests use your OpenRouter account.
+        </p>
+        <button class="primary">Save settings</button>
+        <p class="dialog-error" role="alert"></p>
+      </form>
+    </dialog>
+    <dialog id="newRun">
+      <form id="runForm">
+        <div class="section-head">
+          <h2>New comparison</h2>
+          <button type="button" class="close" aria-label="Close comparison">×</button>
+        </div>
+        <label for="parameter">Parameter</label
+        ><select id="parameter"></select
+        ><label for="value">Candidate value</label
+        ><select id="value"></select>
+        <p id="baselineValue" class="hint"></p>
+        <label for="seeds">Matched seeds</label><input id="seeds" value="11,22,33,44,55" required />
+        <p class="hint">Each version runs once per seed on this computer.</p>
+        <button id="runBtn" class="primary">Run comparison</button>
+        <p class="dialog-error" role="alert"></p>
+      </form>
+    </dialog>
+  </body>
+</html>
