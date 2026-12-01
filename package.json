@@ -1,0 +1,33 @@
+{
+  "name": "deep-reasercher",
+  "version": "0.1.0",
+  "description": "A local-first Pi research harness for reproducible experiment comparisons.",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:Deep-ML-codebase/Deep-Reasercher",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "deep-reasercher": "./bin/cli.js"
+  },
+  "exports": {
+    ".": "./src/compare.js",
+    "./agent": "./src/agent.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "demo": "node bin/cli.js demo"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.6.1",
+    "@earendil-works/pi-ai": "1.6.1"
+  }
+}

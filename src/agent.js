@@ -1,0 +1,81 @@
+import { Agent } from "@earendil-works/pi-agent-core";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
+import { compare, withParameter } from "./compare.js";
+
+export async function investigate(project, idea, { modelId, apiKey, streamFn, approveEdit, signal, ...runOptions } = {}) {
+  if (!modelId || (!apiKey && !streamFn)) throw new Error("Set OPENROUTER_API_KEY and choose --model <provider/model>.");
+  const editable = approveEdit ? project.spec.editableFiles ?? [] : [];
+  if (!Object.keys(project.spec.choices ?? {}).length && !editable.length)
+    throw new Error("Declare choices or editableFiles with an edit reviewer for the agent.");
+  const models = createModels();
+  models.setProvider(openrouterProvider());
+  const model = models.getModel("openrouter", modelId) ?? {
+    id: modelId, name: modelId, api: "openai-completions", provider: "openrouter",
+    baseUrl: "https://openrouter.ai/api/v1", input: ["text"], reasoning: false,
+    contextWindow: 32768, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  };
+  let result, toolError, consumed = false, turns = 0;
+  async function run(candidate, change, toolSignal) {
+    consumed = true;
+    try {
+      result = await compare(project, candidate, { ...runOptions, signal: toolSignal,
+        origin: { model: modelId, idea, change } });
+    } catch (e) { toolError = e; throw e; }
+    return { content: [{ type: "text", text: JSON.stringify({ metric: project.spec.metric,
+      statistics: result.report.statistics, pairs: result.report.pairs }) }], details: {} };
+  }
+  const tool = {
+    name: "test_parameter", label: "Test one change",
+    description: "Compare one allowed parameter value against the current baseline on every planned seed.",
+    parameters: { type: "object", additionalProperties: false, required: ["name", "value"],
+      properties: { name: { type: "string" }, value: { anyOf: [{ type: "number" }, { type: "string" }, { type: "boolean" }] } } },
+    async execute(_id, args, toolSignal) {
+      if (consumed) throw new Error("The comparison budget has already been used.");
+      const candidate = withParameter(project, args.name, args.value);
+      return run(candidate, args, toolSignal);
+    }
+  };
+  const editTool = { name: "test_edit", label: "Review and test a source edit",
+    description: "Propose one exact replacement in a declared editable file for local review and benchmarking.",
+    parameters: { type: "object", additionalProperties: false, required: ["file", "before", "after"],
+      properties: { file: { type: "string", enum: editable }, before: { type: "string" }, after: { type: "string" } } },
+    async execute(_id, { file, before, after }, toolSignal) {
+      if (consumed || !editable.includes(file)) throw new Error("This edit is unavailable.");
+      const original = project.files.get(file).toString("utf8");
+      const offset = original.indexOf(before);
+      if (!before || before === after || offset < 0 || original.indexOf(before, offset + 1) !== -1 || after.length > 32768)
+        throw new Error("Use a unique excerpt and a different replacement of at most 32 KiB.");
+      const replacement = original.slice(0, offset) + after + original.slice(offset + before.length);
+      if (Buffer.byteLength(replacement) > 32768) throw new Error("Edited file exceeds 32 KiB.");
+      if (!await approveEdit({ file, before, after })) {
+        consumed = true;
+        toolError = new Error("Source edit declined. No experiment was run.");
+        throw toolError;
+      }
+      const files = new Map(project.files);
+      files.set(file, Buffer.from(replacement));
+      return run({ ...project, files }, { file, before, after }, toolSignal);
+    }
+  };
+  const agent = new Agent({ initialState: { model, tools: editable.length ? [tool, editTool] : [tool],
+    systemPrompt: "Test one hypothesis. Prefer test_parameter if it expresses the idea. Otherwise use test_edit for one reviewed change when available. If the idea cannot be represented, explain why. Interpret only measured results. Positive gain favors the candidate. State the scope of uncertainty." },
+    streamFn: streamFn ?? ((m, context, options) => models.streamSimple(m, context, {
+      ...options, maxTokens: 2048, timeoutMs: 90000, maxRetries: 0 })),
+    getApiKey: () => apiKey, toolExecution: "sequential",
+    finishTurn: () => { if (++turns >= 2 || toolError) return { action: "end" }; }
+  });
+  signal?.throwIfAborted();
+  const abort = () => agent.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    await agent.prompt(JSON.stringify({ idea, protocol: project.spec.protocol, metric: project.spec.metric,
+      direction: project.spec.direction, current: project.spec.parameters, allowed: project.spec.choices,
+      editableSources: Object.fromEntries(editable.map(name => [name, project.files.get(name).toString("utf8")])) }));
+  } finally { signal?.removeEventListener("abort", abort); }
+  if (toolError) throw toolError;
+  const last = agent.state.messages.filter(m => m.role === "assistant").at(-1);
+  const explanation = last?.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+  if (!result) throw new Error(last?.errorMessage || explanation || "Pi did not complete a comparison. Choose a tool-capable model and an allowed change.");
+  return { ...result, explanation };
+}

@@ -1,0 +1,34 @@
+{
+  "protocol": "quadratic-regression-v1-fixed-split-40-updates",
+  "metric": "validation_mse",
+  "direction": "min",
+  "minimumGain": 0.01,
+  "timeoutSeconds": 15,
+  "command": [
+    "node",
+    "train.mjs"
+  ],
+  "files": [
+    "model.mjs",
+    "train.mjs"
+  ],
+  "editableFiles": ["model.mjs"],
+  "fixedFiles": [
+    "train.mjs"
+  ],
+  "parameters": {
+    "degree": 1,
+    "learningRate": 0.15
+  },
+  "choices": {
+    "degree": [
+      1,
+      2
+    ],
+    "learningRate": [
+      0.05,
+      0.15,
+      0.3
+    ]
+  }
+}
