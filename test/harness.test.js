@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { compare, readProject, replay, withParameter } from "../src/compare.js";
-import { investigate } from "../src/agent.js";
+import { investigate, askHistory } from "../src/agent.js";
+import { searchHistory } from "../src/history.js";
+import { reviewRun } from "../src/review.js";
 import { summarize, validateSeeds } from "../src/stats.js";
 
 const source = fileURLToPath(new URL("../examples/regression", import.meta.url));
@@ -81,4 +83,74 @@ test("Pi source edits require review, preserve the baseline, and execute the acc
   assert.equal(result.report.pairs.length, 1);
   assert.deepEqual(result.report.origin.change, edit);
   assert.match(await readFile(path.join(result.dir, "baseline", "model.mjs"), "utf8"), /x \*\* j/);
+});
+
+test("catalog searches legacy snapshots, partial runs, and corrupt neighbors independently", async t => {
+  const output = await temp(t), project = await readProject(source);
+  const run = await compare(project, withParameter(project, "degree", 2), { output, seeds: [1, 2] });
+  const file = path.join(run.dir, "report.json");
+  delete run.report.changes;
+  await writeFile(file, JSON.stringify(run.report));
+  const [entry] = await searchHistory({ output, query: "DEGREE validation_mse", status: "complete" });
+  assert.equal(entry.id, path.basename(run.dir));
+  assert.equal((await reviewRun(entry.id, { output })).assessment, "checks passed");
+  const bad = path.join(output, "run-broken");
+  await mkdir(bad);
+  await writeFile(path.join(bad, "report.json"), "{");
+  assert.equal((await searchHistory({ output, status: "unreadable" }))[0].id, "run-broken");
+  await writeFile(file, JSON.stringify({ ...run.report, status: "failed", statistics: undefined, pairs: [], error: "Timed out" }));
+  assert.equal((await searchHistory({ output, query: "timed out", status: "failed" }))[0].id, entry.id);
+  assert.equal((await reviewRun(entry.id, { output })).assessment, "incomplete");
+  assert.deepEqual(await searchHistory({ output: path.join(output, "absent") }), []);
+  await assert.rejects(reviewRun("../" + entry.id, { output }), /run ID/);
+});
+
+test("review rejects forged statistics, logs, and mismatched snapshots", async t => {
+  const output = await temp(t), project = await readProject(source);
+  const run = await compare(project, withParameter(project, "degree", 2), { output });
+  const id = path.basename(run.dir);
+  run.report.statistics.meanGain += 1;
+  await writeFile(path.join(run.dir, "report.json"), JSON.stringify(run.report));
+  await writeFile(path.join(run.dir, "candidate-1.log"), "DEEPML_METRIC {}\n--- stderr ---\n");
+  await writeFile(path.join(run.dir, "candidate", "train.mjs"), "changed evaluator");
+  const review = await reviewRun(id, { output });
+  assert.equal(review.assessment, "unverified");
+  assert.equal(review.statistics, null);
+  for (const ref of ["candidate-1.log", "candidate/train.mjs", "report.json#statistics", "report.json#revisions"]) {
+    assert.ok(review.findings.some(f => f.evidence.includes(ref)), ref);
+  }
+});
+
+test("review cites distinct alternatives using overlapping seeds and held-out references", async t => {
+  const output = await temp(t), project = await readProject(source);
+  const first = await compare(project, withParameter(project, "degree", 2), { output });
+  const files = new Map(project.files);
+  files.set("model.mjs", Buffer.from(files.get("model.mjs") + "\n// inspect validation split\n"));
+  const second = await compare(project, { ...project, files }, { output });
+  const review = await reviewRun(path.basename(second.dir), { output });
+  assert.equal(review.assessment, "needs attention");
+  assert.ok(review.findings.some(f => f.evidence.includes("../" + path.basename(first.dir) + "/report.json")));
+  assert.ok(review.findings.some(f => f.evidence.some(ref => ref.startsWith("candidate/model.mjs:"))));
+  assert.ok(review.findings.some(f => f.message.includes("One seed")));
+});
+
+test("Pi can answer from history with only read tools and without launching a trial", async t => {
+  const output = await temp(t), project = await readProject(source);
+  const run = await compare(project, withParameter(project, "degree", 2), { output });
+  const reply = modelResponse("review_run", { id: path.basename(run.dir) });
+  let sawEvidence = false;
+  const streamFn = (model, context) => {
+    const system = context.messages.find(m => m.role === "system");
+    assert.deepEqual(system.toolsAdded.map(tool => tool.name).sort(), ["review_run", "search_history"]);
+    if (JSON.stringify(context.messages).includes("One seed cannot establish")) sawEvidence = true;
+    return reply(model);
+  };
+  assert.match(await askHistory("Did it help?", { modelId: "test/model", streamFn, output }), /gain/);
+  assert.ok(sawEvidence);
+  const before = await readFile(path.join(run.dir, "report.json"), "utf8");
+  const answer = await investigate(project, "What did we already try?", { modelId: "test/model", output,
+    streamFn: modelResponse("search_history", { query: "degree" }) });
+  assert.ok(answer.explanation && !answer.report);
+  assert.equal((await searchHistory({ output })).length, 1);
+  assert.equal(await readFile(path.join(run.dir, "report.json"), "utf8"), before);
 });

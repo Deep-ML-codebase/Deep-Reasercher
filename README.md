@@ -21,6 +21,28 @@ The last line prints a run folder under `.deep-reasercher/`. It contains both so
 node bin/cli.js replay .deep-reasercher/run-REPLACE_WITH_ID
 ```
 
+## Find and review previous experiments
+
+```sh
+node bin/cli.js history
+node bin/cli.js history degree --status complete
+node bin/cli.js review run-REPLACE_WITH_ID
+node bin/cli.js replay .deep-reasercher/run-REPLACE_WITH_ID
+```
+
+History searches saved runs from the current directory’s `.deep-reasercher/`. Use `--output <folder>` to search a different collection. Search by idea, parameter, changed filename, model, metric, protocol, verdict or revision prefix. The newest runs appear first. Use `--limit` to change the row count or `--json` for machine-readable results. Failed, running and unreadable records remain visible. Reports from the first release work without migration. Each record points to the `baseline/` and `candidate/` source snapshots in its run folder.
+
+Review is read-only and works offline. It verifies both source revisions, fixed evaluation files, planned seeds and saved log metrics, then recalculates the interval and practical threshold. Findings cite paths relative to the run. It flags possible budget changes, references to held-out data in changed lines, and other candidates tried against the same baseline on overlapping seeds. These are leads for inspection. The checks cannot prove identical effective compute, detect every leak or establish performance on another dataset. An integrity failure produces an **unverified** assessment and CLI exit code 2. Incomplete runs have no final estimate.
+
+For a second opinion or a question spanning runs, use your OpenRouter account:
+
+```sh
+node bin/cli.js review run-REPLACE_WITH_ID --model openai/gpt-5-mini
+node bin/cli.js ask "Have we tried increasing degree? Cite the run and explain whether it helped." --model openai/gpt-5-mini
+```
+
+`ask` gives Pi only the history search and saved-run review tools. A model-backed `review` sends the local audit and bounded excerpts of changed source and evaluator code to the selected model. Ordinary `history` and `review` commands make no model requests. The experiment agent can consult the same history before running another trial. For programmatic use, import `searchHistory` from `deep-reasercher/history`, `reviewRun` from `deep-reasercher/review` or `askHistory` from `deep-reasercher/agent`.
+
 ## Test an idea with Pi and OpenRouter
 
 Set `OPENROUTER_API_KEY` in your local environment. Choose any OpenRouter model ID that supports tool calling. Pi sees the idea, metric, protocol and allowed parameter values. The runner executes the comparison on your machine and returns the measurements to Pi. This uses your OpenRouter credits.

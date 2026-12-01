@@ -50,9 +50,13 @@ export async function measure(spec, cwd, seed, logPath, signal) {
   const stdout = Buffer.concat(out).toString();
   await writeFile(logPath, stdout + "\n--- stderr ---\n" + Buffer.concat(err).toString());
   if (failure || code !== 0) throw new Error((failure || "Exit code " + code) + " (see " + logPath + ")");
+  return metricFromOutput(stdout, spec.metric, logPath);
+}
+
+export function metricFromOutput(stdout, metric, logPath) {
   const rows = stdout.split(/\r?\n/).filter(line => line.startsWith("DEEPML_METRIC "));
   if (rows.length !== 1) throw new Error("Expected one DEEPML_METRIC line in " + logPath);
-  const value = JSON.parse(rows[0].slice("DEEPML_METRIC ".length))[spec.metric];
-  if (!Number.isFinite(value)) throw new Error("Missing finite metric " + spec.metric + " in " + logPath);
+  const value = JSON.parse(rows[0].slice("DEEPML_METRIC ".length))[metric];
+  if (!Number.isFinite(value)) throw new Error("Missing finite metric " + metric + " in " + logPath);
   return value;
 }

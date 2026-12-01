@@ -13,7 +13,9 @@
   },
   "exports": {
     ".": "./src/compare.js",
-    "./agent": "./src/agent.js"
+    "./agent": "./src/agent.js",
+    "./history": "./src/history.js",
+    "./review": "./src/review.js"
   },
   "files": [
     "bin",

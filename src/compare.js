@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readProject, revision, saveProject } from "./project.js";
 import { measure } from "./runner.js";
 import { summarize, validateSeeds } from "./stats.js";
+import { changesBetween } from "./history.js";
 
 export { readProject, withParameter } from "./project.js";
 
@@ -27,7 +28,7 @@ export async function compare(baseline, candidate, { seeds = [1], output = ".dee
     direction: spec.direction, seeds: [...seeds], minimumGain: spec.minimumGain,
     revisions: { baseline: revision(baseline), candidate: revision(candidate) },
     runtime: { node: process.version, platform: process.platform, arch: process.arch },
-    origin, startedAt: new Date().toISOString(), pairs: [] };
+    changes: changesBetween(baseline, candidate), origin, startedAt: new Date().toISOString(), pairs: [] };
   async function persist() {
     await writeFile(path.join(dir, "report.tmp"), JSON.stringify(report, null, 2) + "\n");
     await rename(path.join(dir, "report.tmp"), path.join(dir, "report.json"));
