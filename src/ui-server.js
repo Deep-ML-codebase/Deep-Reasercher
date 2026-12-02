@@ -7,6 +7,7 @@ import { compare, readProject, withParameter } from "./compare.js";
 import { defaultStore, openRun, searchHistory } from "./history.js";
 import { reviewRun } from "./review.js";
 import { summarize, validateSeeds } from "./stats.js";
+import { openChats } from "./ui-chats.js";
 
 const demo = fileURLToPath(new URL("../examples/regression/", import.meta.url));
 const assets = new Map([
@@ -45,17 +46,13 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
   const root = path.resolve(folder);
   const base = await readProject(root);
   const storage = path.resolve(output);
+  const chats = await openChats(storage);
   let model = process.env.OPENROUTER_MODEL || "openai/gpt-5-mini",
     key = process.env.OPENROUTER_API_KEY || "";
   let job = null,
     controller,
     decide,
     operation;
-  const messages = [];
-  function message(role, text) {
-    messages.push({ role, text: text.slice(0, 12000) });
-    if (messages.length > 24) messages.shift();
-  }
   function stop() {
     controller?.abort();
     decide?.(false);
@@ -87,7 +84,7 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
       curve.points.push(event.point);
     }
   }
-  async function launch(body) {
+  async function launch(body, chat) {
     if (job?.status === "running") throw fail("An experiment or agent request is already active.", 409);
     const { mode, idea, seeds } = body;
     if (!["compare", "agent", "ask"].includes(mode)) throw fail("Choose an experiment action.");
@@ -97,10 +94,11 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
       throw fail("Connect OpenRouter in Settings to use Pi.");
     if (mode !== "compare" && (typeof idea !== "string" || !idea.trim() || idea.length > 4000))
       throw fail("Enter a question or idea (up to 4,000 characters).");
-    const context = messages.slice(-6);
+    const context = chats.context(chat.id);
     controller = new AbortController();
     job = {
       id: randomUUID(),
+      chatId: chat.id,
       mode,
       status: "running",
       phase: mode === "compare" ? "Starting comparison" : "Pi is thinking",
@@ -110,9 +108,20 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
       seeds,
       runId: null,
     };
-    if (mode !== "compare") message("You", idea);
+    chats.add(
+      chat.id,
+      "You",
+      candidate
+        ? "Compare " +
+            body.parameter +
+            " " +
+            JSON.stringify(base.spec.parameters[body.parameter]) +
+            " → " +
+            JSON.stringify(body.value)
+        : idea,
+    );
     const options = {
-      output: storage,
+      output: chat.output,
       seeds,
       onEvent,
       signal: controller.signal,
@@ -123,24 +132,32 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
     operation = (async () => {
       try {
         if (candidate) {
-          await compare(base, candidate, options);
+          const result = await compare(base, candidate, options);
+          const stats = result.report.statistics;
+          chats.add(
+            chat.id,
+            "Pi",
+            "Comparison complete · " + stats.verdict + " across " + stats.pairs + " paired seed(s).",
+            job.runId,
+          );
         } else {
           const { investigate, askHistory } = await import("./agent.js");
           const review =
-            mode === "ask" && body.runId ? await reviewRun(body.runId, { output: storage }) : undefined;
+            mode === "ask" && body.runId ? await reviewRun(body.runId, { output: chat.output }) : undefined;
           const answer =
             mode === "agent"
               ? (await investigate(base, idea, { ...options, approveEdit, conversation: context }))
                   .explanation
               : await askHistory(idea, { ...options, review, conversation: context });
-          if (answer) message("Pi", answer);
+          if (answer || job.runId)
+            chats.add(chat.id, "Pi", answer || "Comparison complete.", job.runId ?? body.runId);
         }
         job.status = "complete";
         job.phase = "Complete";
       } catch (error) {
         job.status = controller.signal.aborted ? "cancelled" : "failed";
         job.phase = job.status === "cancelled" ? "Cancelled" : error.message;
-        if (mode !== "compare") message("Pi", job.phase);
+        chats.add(chat.id, "Pi", job.phase, job.runId);
       } finally {
         decide = null;
         job.edit = null;
@@ -148,9 +165,9 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
     })();
     return job.id;
   }
-  async function inspect(id) {
-    const review = await reviewRun(id, { output: storage });
-    const { report } = await openRun(id, storage);
+  async function inspect(id, output) {
+    const review = await reviewRun(id, { output });
+    const { report } = await openRun(id, output);
     return {
       ...review,
       error: report.error,
@@ -186,7 +203,10 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
           res.end(data);
           return;
         }
+        const chat = chats.get(url.searchParams.get("chat") ?? 1);
         switch (url.pathname) {
+          case "/api/chats":
+            return json(chats.list());
           case "/api/workspace":
             return json({
               project: path.basename(root),
@@ -199,16 +219,24 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
               connected: Boolean(key || streamFn),
             });
           case "/api/state":
-            return json({ job, messages });
+            return json({
+              job: job?.chatId === chat.id ? job : null,
+              busyChat: job?.status === "running" ? job.chatId : null,
+              messages: chats.messages(chat.id),
+            });
           case "/api/history":
             return json(
-              await searchHistory({ output: storage, query: url.searchParams.get("q") || "", limit: 100 }),
+              await searchHistory({
+                output: chat.output,
+                query: url.searchParams.get("q") || "",
+                limit: 100,
+              }),
             );
           case "/api/review":
-            return json(await inspect(url.searchParams.get("id")));
+            return json(await inspect(url.searchParams.get("id"), chat.output));
           case "/api/comparison": {
             const [a, b] = await Promise.all(
-              ["first", "second"].map((k) => reviewRun(url.searchParams.get(k), { output: storage })),
+              ["first", "second"].map((k) => reviewRun(url.searchParams.get(k), { output: chat.output })),
             );
             if (
               a.id === b.id ||
@@ -233,7 +261,12 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
         if (req.headers.origin !== "http://" + req.headers.host)
           throw fail("Same-origin request required.", 403);
         const body = await jsonBody(req);
+        const chat = chats.get(url.searchParams.get("chat") ?? 1);
         switch (url.pathname) {
+          case "/api/chats":
+            if (typeof body.title !== "string" || !body.title.trim() || body.title.trim().length > 100)
+              throw fail("Choose a chat name (up to 100 characters).");
+            return json(chats.create(body.title.trim()), 201);
           case "/api/settings":
             if (typeof body.model !== "string" || !body.model.trim() || body.model.length > 200)
               throw fail("Enter an OpenRouter model ID.");
@@ -242,14 +275,14 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
             if (body.key !== undefined) key = body.key.trim();
             return json({ model, connected: Boolean(key || streamFn) });
           case "/api/start":
-            return json({ id: await launch(body) }, 202);
+            return json({ id: await launch(body, chat) }, 202);
           case "/api/stop":
-            if (job?.id !== body.id || job.status !== "running")
+            if (job?.id !== body.id || job.chatId !== chat.id || job.status !== "running")
               throw fail("This task is no longer running.", 409);
             stop();
             return json({ ok: true });
           case "/api/edit":
-            if (!decide || job.id !== body.id || typeof body.accept !== "boolean")
+            if (!decide || job.id !== body.id || job.chatId !== chat.id || typeof body.accept !== "boolean")
               throw fail("No matching edit awaits approval.", 409);
             decide(body.accept);
             return json({ ok: true });
@@ -265,6 +298,7 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
     server.close();
     server.closeIdleConnections();
     await operation;
+    chats.close();
   };
   await new Promise((resolve, reject) => {
     server.once("error", reject);

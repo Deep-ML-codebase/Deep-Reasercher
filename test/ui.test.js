@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { startWorkspace } from "../src/ui-server.js";
+import { searchHistory } from "../src/history.js";
 
 async function fixture(t, streamFn) {
   const output = await mkdtemp(path.join(tmpdir(), "research-ui-"));
@@ -52,6 +53,58 @@ test("workspace compares two local candidates, retains curves and rejects foreig
   assert.equal(comparison.pairs.length, 2);
   assert.equal(comparison.pairs[0].candidate, review.pairs[0].candidate);
   assert.equal((await get("/api/history")).length, 2);
+});
+
+test("chats retain separate transcripts, runs and evidence across a server restart", async (t) => {
+  const output = await mkdtemp(path.join(tmpdir(), "research-chats-"));
+  let server = await startWorkspace({ output, port: 0 });
+  t.after(async () => {
+    await server.shutdown();
+    await rm(output, { recursive: true, force: true });
+  });
+  async function request(route, body) {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    return fetch(
+      origin + "/api/" + route,
+      body && {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+  }
+  const { id } = await (await request("chats", { title: "Wider mixer" })).json();
+  for (const owner of [1, id]) {
+    assert.equal(
+      (await request("start?chat=" + owner, { mode: "compare", parameter: "degree", value: 2, seeds: [11] }))
+        .status,
+      202,
+    );
+    for (let i = 0; i < 240; i++) {
+      const state = await (await request("state?chat=" + owner)).json();
+      if (state.job.status !== "running") {
+        assert.equal(state.job.status, "complete");
+        break;
+      }
+      await wait(25);
+    }
+  }
+  await server.shutdown();
+  server = await startWorkspace({ output, port: 0 });
+  assert.deepEqual(
+    (await (await request("chats")).json()).map((c) => c.title),
+    ["First chat", "Wider mixer"],
+  );
+  const [first] = await (await request("history?chat=1")).json();
+  const other = await (await request("history?chat=" + id)).json();
+  assert.equal(other.length, 1);
+  assert.notEqual(first.id, other[0].id);
+  const transcript = (await (await request("state?chat=" + id)).json()).messages;
+  assert.equal(transcript.length, 2);
+  assert.equal(transcript[1].runId, other[0].id);
+  assert.equal((await request("review?chat=" + id + "&id=" + first.id)).ok, false);
+  assert.equal((await request("comparison?chat=1&first=" + first.id + "&second=" + other[0].id)).ok, false);
+  assert.equal((await searchHistory({ output: path.join(output, "chats", String(id)) }))[0].id, other[0].id);
 });
 
 test("workspace preserves pending Pi edits across reads and accepts only the active task decision", async (t) => {

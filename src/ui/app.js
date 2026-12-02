@@ -1,5 +1,15 @@
 import { drawChart } from "./chart.js";
 const $ = (id) => document.getElementById(id);
+let chatId = 1,
+  chats = [],
+  busyChat = null,
+  panel = null,
+  returnFocus;
+const narrow = matchMedia("(max-width:760px)");
+const drafts = new Map();
+const expanded = new Set(),
+  savedRows = new Map();
+let dismissedJob;
 const num = (n) => (Number.isFinite(n) ? String(Number(n.toPrecision(5))) : "—");
 function node(tag, text, cls) {
   const el = document.createElement(tag);
@@ -10,9 +20,9 @@ function node(tag, text, cls) {
 function option(value, label) {
   return new Option(label, value);
 }
-async function api(path, body) {
+async function api(path, body, owner = chatId) {
   const res = await fetch(
-    "/api/" + path,
+    "/api/" + path + (path.includes("?") ? "&" : "?") + "chat=" + owner,
     body === undefined
       ? {}
       : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
@@ -46,6 +56,49 @@ function live() {
 function busy() {
   return job?.status === "running";
 }
+function panelLayout() {
+  const covered = Boolean(panel) && narrow.matches;
+  $("topbar").inert = covered;
+  $("conversation").inert = covered;
+}
+function showPanel(view, focus = true) {
+  if (!panel) returnFocus = document.activeElement;
+  panel = view;
+  $("inspector").hidden = false;
+  $("historyPane").hidden = view !== "history";
+  $("resultsPane").hidden = view !== "results";
+  $("openHistory").setAttribute("aria-expanded", "true");
+  $("historyTab").setAttribute("aria-pressed", String(view === "history"));
+  $("resultsTab").setAttribute("aria-pressed", String(view === "results"));
+  panelLayout();
+  if (focus) $(view === "history" ? "historyTab" : "resultsTab").focus();
+  if (view === "results") requestAnimationFrame(renderPlot);
+}
+function closePanel() {
+  if (busy()) dismissedJob = job.id;
+  panel = null;
+  $("inspector").hidden = true;
+  $("openHistory").setAttribute("aria-expanded", "false");
+  panelLayout();
+  (returnFocus?.isConnected && !returnFocus.closest("[hidden]") ? returnFocus : $("openHistory")).focus();
+}
+async function openResult(id) {
+  showPanel("results");
+  if (busy() && id === job.runId) {
+    follow = true;
+    render();
+    return;
+  }
+  const target = id ?? selected ?? rows[0]?.id;
+  if (target) await selectRun(target);
+}
+function viewResult(id) {
+  openResult(id).catch((e) => alertText(e.message));
+}
+narrow.addEventListener("change", panelLayout);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && panel && !document.querySelector("dialog[open]")) closePanel();
+});
 function settingsState() {
   $("modelBtn").textContent = workspace.connected ? workspace.model : "Connect OpenRouter";
   $("model").value = workspace.model;
@@ -66,36 +119,88 @@ function selectMode(next) {
       : selected
         ? "Question about selected run"
         : "Question about run history";
-  $("question").placeholder = mode === "agent" ? "What would you like to test?" : "Did this change help?";
+  $("question").placeholder =
+    mode === "agent" ? "Message Pi about an experiment…" : "Ask Pi about your results…";
 }
 function drawRuns() {
   const list = $("runs");
   list.replaceChildren();
-  if (!rows.length)
-    list.append(
-      node("p", $("search").value ? "No matching runs." : "Your comparisons will appear here.", "no-runs"),
-    );
-  for (const r of rows) {
-    const btn = node("button", null, "run");
-    btn.setAttribute("aria-current", r.id === selected && !live());
-    btn.append(
-      node("strong", r.idea || r.changes || r.protocol || r.id),
-      node("span", r.id + " · " + (r.statistics?.verdict ?? r.status), "run-meta"),
-    );
-    btn.onclick = () => selectRun(r.id).catch((e) => alertText(e.message));
-    list.append(btn);
+  for (const chat of chats) {
+    const group = node("div", null, "chat-group");
+    const active = chat.id === chatId;
+    const open = expanded.has(chat.id);
+    const head = node("div", null, "chat-group-head");
+    const toggle = node("button", open ? "▾" : "▸", "expander");
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", (open ? "Collapse " : "Expand ") + chat.title);
+    toggle.onclick = async () => {
+      if (open) expanded.delete(chat.id);
+      else {
+        try {
+          if (!active) savedRows.set(chat.id, await api("history", undefined, chat.id));
+          expanded.add(chat.id);
+        } catch (e) {
+          alertText(e.message);
+        }
+      }
+      drawRuns();
+    };
+    const name = node("button", chat.title, "chat-name");
+    name.setAttribute("aria-current", String(active));
+    name.onclick = () => {
+      expanded.add(chat.id);
+      if (!active) switchChat(chat.id).catch((e) => alertText(e.message));
+      else drawRuns();
+    };
+    head.append(toggle, name);
+    group.append(head);
+    list.append(group);
+    if (open) {
+      const children = node("div", null, "children");
+      group.append(children);
+      drawChildren(children, chat.id, active ? rows : (savedRows.get(chat.id) ?? []));
+    }
   }
+  $("explainBtn").hidden = !rows.length && !selected;
   const refs = rows.filter((r) => r.id !== selected && r.status === "complete");
   $("compareCard").hidden = live() || !review?.statistics || !refs.length;
   const previous = $("reference").value;
   $("reference").replaceChildren(...refs.map((r) => option(r.id, (r.changes || r.metric) + " · " + r.id)));
   if (refs.some((r) => r.id === previous)) $("reference").value = previous;
 }
+function drawChildren(list, owner, entries) {
+  if (!entries.length)
+    list.append(
+      node(
+        "p",
+        owner === chatId && $("search").value ? "No matching runs." : "No experiments yet.",
+        "no-runs",
+      ),
+    );
+  for (const r of entries) {
+    const btn = node("button", null, "run");
+    btn.setAttribute("aria-current", r.id === selected && !live());
+    btn.append(
+      node("strong", r.idea || r.changes || r.protocol || r.id),
+      node("span", r.id + " · " + (r.statistics?.verdict ?? r.status), "run-meta"),
+    );
+    btn.onclick = async () => {
+      try {
+        if (owner !== chatId) await switchChat(owner);
+        await openResult(r.id);
+      } catch (e) {
+        alertText(e.message);
+      }
+    };
+    list.append(btn);
+  }
+}
 async function refreshHistory() {
   const seq = ++searchSeq;
   const data = await api("history?q=" + encodeURIComponent($("search").value));
   if (seq !== searchSeq) return;
   rows = data;
+  if (!$("search").value) savedRows.set(chatId, data);
   drawRuns();
 }
 async function selectRun(id) {
@@ -116,6 +221,32 @@ async function selectRun(id) {
   drawRuns();
   render();
 }
+async function switchChat(id) {
+  drafts.set(chatId, $("question").value);
+  chatId = id;
+  expanded.add(id);
+  const url = new URL(location.href);
+  url.searchParams.set("chat", id);
+  history.replaceState(null, "", url);
+  reviewSeq++;
+  searchSeq++;
+  compareSeq++;
+  stateSeq++;
+  job = selected = review = lastState = lastChat = lastFinished = null;
+  rows = [];
+  follow = true;
+  $("search").value = "";
+  $("question").value = drafts.get(id) ?? "";
+  $("project").textContent = chats.find((c) => c.id === id)?.title ?? "First chat";
+  $("messages").replaceChildren();
+  $("compared").textContent = "";
+  alertText("");
+  $("conversation").classList.add("empty");
+  selectMode("agent");
+  drawRuns();
+  render();
+  await Promise.all([refreshHistory(), poll()]);
+}
 function paired() {
   if (!live()) return review?.pairs ?? [];
   const pairs = new Map();
@@ -126,6 +257,7 @@ function paired() {
   return [...pairs.values()];
 }
 function renderPlot() {
+  if (panel !== "results") return;
   const curves = live() ? job.curves : (review?.curves ?? []);
   const pairs = paired(),
     curveMode = $("plotType").value === "curve";
@@ -182,8 +314,15 @@ function renderPlot() {
 function render() {
   $("activity").hidden = !busy();
   $("phase").textContent = busy() ? job.phase : "";
-  $("newBtn").disabled = busy() || !$("parameter").options.length;
-  $("sendBtn").disabled = busy();
+  $("newBtn").disabled = Boolean(busyChat) || !$("parameter").options.length;
+  $("sendBtn").disabled = Boolean(busyChat);
+  $("viewLive").hidden = !busy() || !job.runId;
+  $("viewResult").hidden = busy() || !(selected || job?.runId);
+  if (busyChat && !busy()) {
+    $("activity").hidden = false;
+    $("phase").textContent = "Running in " + (chats.find((c) => c.id === busyChat)?.title ?? "another chat");
+  }
+  $("stopBtn").hidden = !busy();
   const details = live() ? null : review,
     pairs = paired();
   $("runLabel").textContent = live()
@@ -269,6 +408,18 @@ async function poll() {
   lastState = signature;
   const old = job;
   job = state.job;
+  busyChat = state.busyChat;
+  if (
+    old &&
+    old.id === job?.id &&
+    !old.runId &&
+    job.runId &&
+    job.id !== dismissedJob &&
+    !narrow.matches &&
+    follow &&
+    !panel
+  )
+    showPanel("results", false);
   if (job?.status === "running" && job.id !== old?.id) {
     follow = true;
     $("plotType").value = "curve";
@@ -278,25 +429,31 @@ async function poll() {
     lastChat = chat;
     const list = $("messages");
     list.replaceChildren();
+    $("conversation").classList.toggle("empty", !state.messages.length);
     for (const m of state.messages) {
       const item = node("div", null, "bubble" + (m.role === "You" ? " user" : ""));
       item.append(node("strong", m.role), node("span", m.text));
+      const ids =
+        m.role === "Pi"
+          ? new Set(
+              [m.runId, ...m.text.matchAll(/\brun-[a-zA-Z0-9_-]+/g)]
+                .map((v) => (typeof v === "string" ? v : v?.[0]))
+                .filter(Boolean),
+            )
+          : [];
+      for (const id of ids) {
+        const link = node("button", "Open result · " + id, "artifact");
+        link.onclick = () => viewResult(id);
+        item.append(link);
+      }
       list.append(item);
     }
-    if (!state.messages.length) {
-      const prompt = node("button", "Explain my latest result");
-      prompt.onclick = () => {
-        selectMode("ask");
-        $("question").value = "Explain the result and whether the gain is reliable.";
-        $("question").focus();
-      };
-      list.append(prompt);
-    }
-    list.scrollTop = list.scrollHeight;
+    list.parentElement.scrollTop = list.parentElement.scrollHeight;
   }
   if (job && !busy() && lastFinished !== job.id) {
     lastFinished = job.id;
     await refreshHistory();
+    if (seq !== stateSeq || job?.id !== state.job.id) return;
     if (follow && job.runId) await selectRun(job.runId);
     if (job.status === "failed") alertText(job.phase);
   }
@@ -323,9 +480,12 @@ async function start(body) {
   $("sendBtn").disabled = true;
   $("newBtn").disabled = true;
   try {
+    const owner = chatId;
     await api("start", body);
+    if (owner !== chatId) return;
     follow = true;
     $("plotType").value = "curve";
+    if (body.mode === "compare" && !narrow.matches) showPanel("results", false);
     await poll();
   } finally {
     render();
@@ -355,6 +515,7 @@ $("chat").onsubmit = async (e) => {
     showDialog("config");
     return;
   }
+  const owner = chatId;
   try {
     await start({
       mode,
@@ -362,7 +523,8 @@ $("chat").onsubmit = async (e) => {
       seeds: mode === "ask" ? undefined : seedList(),
       runId: mode === "ask" ? selected : null,
     });
-    $("question").value = "";
+    if (owner === chatId) $("question").value = "";
+    else drafts.delete(owner);
   } catch (err) {
     alertText(err.message);
   }
@@ -417,6 +579,52 @@ for (const [id, accept] of [
       .then(poll)
       .catch((e) => alertText(e.message));
 $("newBtn").onclick = () => showDialog("newRun");
+$("openHistory").onclick = $("historyTab").onclick = () => {
+  showPanel("history");
+  api("chats")
+    .then((data) => {
+      chats = data;
+      return refreshHistory();
+    })
+    .catch((e) => alertText(e.message));
+};
+$("closePanel").onclick = closePanel;
+$("resultsTab").onclick = () => viewResult(live() ? job.runId : selected);
+$("viewResult").onclick = () => viewResult(selected || job?.runId);
+$("viewLive").onclick = () => viewResult(job.runId);
+$("explainBtn").onclick = async () => {
+  const id = selected || rows[0]?.id;
+  try {
+    if (id) await selectRun(id);
+    selectMode("ask");
+    $("question").value = "Explain this result and whether the gain is reliable.";
+    $("question").focus();
+  } catch (e) {
+    alertText(e.message);
+  }
+};
+$("newChatBtn").onclick = () => {
+  $("chatName").value = "";
+  showDialog("newChatDialog");
+  $("chatName").focus();
+};
+$("chatForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const button = $("chatForm").querySelector("button.primary");
+  button.disabled = true;
+  try {
+    const chat = await api("chats", { title: $("chatName").value });
+    chats = await api("chats");
+    $("newChatDialog").close();
+    closePanel();
+    await switchChat(chat.id);
+    $("question").focus();
+  } catch (err) {
+    $("newChatDialog").querySelector(".dialog-error").textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 $("modelBtn").onclick = $("settingsBtn").onclick = () => showDialog("config");
 document.querySelectorAll(".close").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
 $("parameter").onchange = valueOptions;
@@ -429,7 +637,6 @@ $("search").oninput = () => {
 };
 async function init() {
   workspace = await api("workspace");
-  $("project").textContent = workspace.project + " / Experiment";
   settingsState();
   $("parameter").replaceChildren(
     ...Object.keys(workspace.choices)
@@ -437,9 +644,9 @@ async function init() {
       .map((k) => option(k, k)),
   );
   valueOptions();
-  await refreshHistory();
-  await poll();
-  if (!selected && !busy() && rows.length) await selectRun(rows[0].id);
+  chats = await api("chats");
+  const initial = Number(new URL(location.href).searchParams.get("chat"));
+  await switchChat(chats.some((c) => c.id === initial) ? initial : 1);
   new ResizeObserver(renderPlot).observe($("chart").parentElement);
 }
 async function watch() {
