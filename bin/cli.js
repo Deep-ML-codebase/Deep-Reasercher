@@ -17,6 +17,7 @@ const help = `Deep-Reasercher
   deep-reasercher ask "What did we learn?" --model <openrouter-model>
 
 Use --output <directory> to choose where to save the report, sources and logs.
+For agent, ask and review, use --local-url <http://127.0.0.1:11434/v1> with --model <installed-id> for local inference.
 History and review read saved runs offline. Add --model to review for an independent Pi critique.`;
 
 function showHistory(rows) {
@@ -54,7 +55,7 @@ function showReview(review) {
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    seeds: { type: "string" }, output: { type: "string" }, model: { type: "string" },
+    seeds: { type: "string" }, output: { type: "string" }, model: { type: "string" }, "local-url": { type: "string" },
     idea: { type: "string" }, help: { type: "boolean", short: "h" }, status: { type: "string" },
     limit: { type: "string" }, json: { type: "boolean" }, port: { type: "string" }
   } });
@@ -82,7 +83,7 @@ async function main() {
   const cancel = () => controller.abort();
   process.once("SIGINT", cancel);
   try {
-    const modelOptions = { modelId: values.model ?? process.env.OPENROUTER_MODEL, apiKey: process.env.OPENROUTER_API_KEY,
+    const modelOptions = { modelId: values.model ?? process.env.OPENROUTER_MODEL, baseUrl: values["local-url"], apiKey: process.env.OPENROUTER_API_KEY,
       signal: controller.signal, output: values.output };
     if (command === "review") {
       const arg = path.normalize(args[0]), id = path.basename(arg);
@@ -133,8 +134,7 @@ async function main() {
             return (await ui.question("Run this edited source locally? [y/N] ", { signal: controller.signal })).trim().toLowerCase() === "y";
           } finally { ui.close(); }
         } : undefined;
-        result = await investigate(await readProject(args[0]), values.idea, { ...options, approveEdit,
-          modelId: values.model ?? process.env.OPENROUTER_MODEL, apiKey: process.env.OPENROUTER_API_KEY });
+        result = await investigate(await readProject(args[0]), values.idea, { ...options, ...modelOptions, approveEdit });
         break;
       }
       case "replay": result = await replay(args[0], options); break;

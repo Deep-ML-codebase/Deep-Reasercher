@@ -15,7 +15,29 @@ npm run ui
 
 Open **http://127.0.0.1:4317** to chat with Pi. Use **Chats & runs → New chat** for a separate investigation. Expand a chat to see its own experiments. Open a result from a message or the list to inspect charts and evidence in the right panel. Close the panel to return to the conversation. Click **New comparison**, choose a candidate parameter and matched seeds, and start the run. The bundled regression experiment works offline. Watch training loss per step or switch to held-out measurements across seeds. Select a saved run to see its confidence interval, evidence checks, and comparisons against other candidates tested from the same baseline on shared seeds.
 
-Use **Settings** to enter an OpenRouter key and model ID, or set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` before starting the server. **Test an idea** lets Pi propose one change and asks for approval before running edited source. **Ask results** reads saved evidence. The key stays in server memory. Conversations persist in `chats.sqlite` in the selected output folder. Each new chat stores runs under `chats/<id>/` and Pi searches that chat’s results. The first chat uses the original output folder so older CLI and browser runs remain accessible. For CLI access to a new chat, pass its folder to `--output`. Model requests go to OpenRouter.
+Use **Settings → OpenRouter → Connect with OpenRouter** to authorize Pi in your browser. Enter any OpenRouter model ID. You can also enter an API key or set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` when starting the server. The local server holds the OpenRouter key in memory until it exits.
+
+For inference on your computer, run Ollama with an installed tool-capable model (for example, download one with `ollama pull qwen3:8b`), or load a model in LM Studio and start its local server. In **Settings → Local model**, enter `http://127.0.0.1:11434/v1` for Ollama or `http://127.0.0.1:1234/v1` for LM Studio. Click **Load installed models**, choose the ID, then **Save model**. Pi sends its prompts and tool calls to that server. In the CLI, pass `--local-url http://127.0.0.1:11434/v1 --model qwen3:8b` to `agent`, `ask` or `review`.
+
+**Test an idea** lets Pi propose one change and asks for approval before running edited source. **Ask results** reads saved evidence. Conversations persist in `chats.sqlite` in the selected output folder. Each new chat stores runs under `chats/<id>/` and Pi searches that chat’s results. The first chat uses the original output folder so older CLI and browser runs remain accessible. For CLI access to a new chat, pass its folder to `--output`.
+
+### Connect Hugging Face or Modal compute
+
+Local comparisons work immediately. For cloud runs, install the optional Python SDKs once from the checkout:
+
+```sh
+uv venv
+uv pip install -r requirements-compute.txt
+```
+
+The workspace automatically uses the checkout’s `.venv`. You can also install the requirements in another Python environment and set `DEEP_REASERCHER_PYTHON` to its interpreter path.
+
+1. Open **Compute · Local** next to the chat model. Select **Hugging Face Jobs** or **Modal**.
+2. Select **Connect account** and finish the provider’s browser sign-in, or **Use existing CLI login** to reuse your local credentials. Hugging Face shows a device code. Modal opens its workspace authorization page. Their SDKs manage credentials on your computer. Disconnecting releases the account in this workspace session.
+3. Select hardware, the maximum duration per job and a container image. The default image runs the bundled Node example. For other experiments, supply an image containing Node.js 22, your training runtime and its dependencies. For GPU training include the libraries your code requires.
+4. Start a comparison or send Pi a test idea. The workspace asks you to approve sending the declared project files and the maximum job count. Each seed runs two sequential jobs, one per version. Five seeds can use ten billed jobs. The experiment command also respects its manifest timeout. Progress, logs and source snapshots go back into the active chat’s run history.
+
+Cloud execution currently accepts up to 96 KB of compressed, base64-encoded source per version. Use a container image for large dependencies. Provider quotas, credits, and permission to create jobs apply. [Hugging Face Jobs](https://huggingface.co/docs/hub/jobs-configuration) · [Modal Sandboxes](https://modal.com/docs/guide/sandboxes)
 
 To use your own trusted experiment, run `npm run ui -- ./my-experiment`. The server loads its manifest and source on startup. Restart it to pick up file changes. Use `--port 4318` to change the port and `--output ./my-runs` to choose a history folder. The run continues if you refresh or close the tab while the local server is running. Stop the server with Ctrl+C.
 
@@ -109,6 +131,6 @@ const { report } = await compare(baseline, candidate, {
 console.log(report.statistics);
 ```
 
-Use the package via a local checkout or Git dependency. `deep-reasercher/agent` exports `investigate` for Pi-based selection and interpretation. The initial runner targets local Node hosts. Deep-ML Research integration, tinygrad.js browser execution, Hugging Face datasets and jobs, Modal and hosted storage are planned extensions.
+Use the package via a local checkout or Git dependency. `deep-reasercher/agent` exports `investigate` for Pi-based selection and interpretation. Deep-ML Research integration, tinygrad.js browser execution, Hugging Face datasets and hosted storage are planned extensions.
 
 MIT licensed.

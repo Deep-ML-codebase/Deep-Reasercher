@@ -8,6 +8,8 @@ import { defaultStore, openRun, searchHistory } from "./history.js";
 import { reviewRun } from "./review.js";
 import { summarize, validateSeeds } from "./stats.js";
 import { openChats } from "./ui-chats.js";
+import { localEndpoint, localModels, openRouterLogin } from "./model-connections.js";
+import { cloudMeasurement, cloudPlan, computeConnections, hardware } from "./cloud.js";
 
 const demo = fileURLToPath(new URL("../examples/regression/", import.meta.url));
 const assets = new Map([
@@ -32,7 +34,7 @@ async function jsonBody(req) {
   return body;
 }
 
-export async function startWorkspace({ folder, output = defaultStore, port = 4317, streamFn } = {}) {
+export async function startWorkspace({ folder, output = defaultStore, port = 4317, streamFn, spawnBridge, exchange } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw fail("Invalid port.");
   if (!folder) {
     try {
@@ -49,6 +51,12 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
   const chats = await openChats(storage);
   let model = process.env.OPENROUTER_MODEL || "openai/gpt-5-mini",
     key = process.env.OPENROUTER_API_KEY || "";
+  let provider = "openrouter", baseUrl = "http://127.0.0.1:11434/v1", localModel = "", generation = 0;
+  const login = openRouterLogin(exchange), compute = computeConnections(spawnBridge);
+  function settings() {
+    return { provider, model: provider === "local" ? localModel : model, routerModel: model, localModel, baseUrl,
+      connected: Boolean(provider === "local" ? localModel : key || streamFn), routerConnected: Boolean(key) };
+  }
   let job = null,
     controller,
     decide,
@@ -90,8 +98,9 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
     if (!["compare", "agent", "ask"].includes(mode)) throw fail("Choose an experiment action.");
     if (mode !== "ask") validateSeeds(seeds);
     const candidate = mode === "compare" ? withParameter(base, body.parameter, body.value) : null;
-    if (mode !== "compare" && (!model || (!key && !streamFn)))
-      throw fail("Connect OpenRouter in Settings to use Pi.");
+    if (mode !== "compare" && !settings().connected)
+      throw fail("Connect OpenRouter or choose a local model in Settings to use Pi.");
+    const remote = mode === "ask" ? undefined : cloudPlan(body.compute, compute.status());
     if (mode !== "compare" && (typeof idea !== "string" || !idea.trim() || idea.length > 4000))
       throw fail("Enter a question or idea (up to 4,000 characters).");
     const context = chats.context(chat.id);
@@ -125,8 +134,10 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
       seeds,
       onEvent,
       signal: controller.signal,
-      modelId: model,
-      apiKey: key,
+      modelId: settings().model,
+      apiKey: provider === "openrouter" ? key : undefined,
+      baseUrl: provider === "local" ? baseUrl : undefined,
+      ...(remote && { measureRun: cloudMeasurement(remote, spawnBridge), runtime: remote }),
       streamFn,
     };
     operation = (async () => {
@@ -170,6 +181,7 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
     const { report } = await openRun(id, output);
     return {
       ...review,
+      runtime: report.runtime,
       error: report.error,
       startedAt: report.startedAt,
       curves: review.assessment === "unverified" ? [] : (report.curves ?? []),
@@ -179,6 +191,7 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
     const host = "127.0.0.1:" + server.address()?.port;
     const allowed = new Set([host, "localhost:" + server.address()?.port]);
     res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
       "Content-Security-Policy",
@@ -196,6 +209,16 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
         throw fail("Local workspace requests only.", 403);
       const url = new URL(req.url, "http://" + host);
       if (req.method === "GET") {
+        if (url.pathname === "/auth/openrouter") {
+          const version = generation;
+          const auth = await login.finish("http://" + req.headers.host, url.searchParams);
+          if (version !== generation) throw fail("Settings changed during sign-in. Start again.");
+          key = auth.key;
+          model = auth.model;
+          provider = "openrouter";
+          res.writeHead(303, { Location: auth.origin + "/?chat=" + auth.chat });
+          return res.end();
+        }
         if (assets.has(url.pathname)) {
           const [file, type] = assets.get(url.pathname);
           const data = await readFile(new URL("./ui/" + file, import.meta.url));
@@ -215,9 +238,11 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
               parameters: base.spec.parameters ?? {},
               metric: base.spec.metric,
               direction: base.spec.direction,
-              model,
-              connected: Boolean(key || streamFn),
+              ...settings(),
+              compute: compute.status(), hardware,
             });
+          case "/api/compute":
+            return json(compute.status());
           case "/api/state":
             return json({
               job: job?.chatId === chat.id ? job : null,
@@ -267,13 +292,36 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
             if (typeof body.title !== "string" || !body.title.trim() || body.title.trim().length > 100)
               throw fail("Choose a chat name (up to 100 characters).");
             return json(chats.create(body.title.trim()), 201);
-          case "/api/settings":
+          case "/api/compute":
+            return json(compute.connect(body.provider, body.action));
+          case "/api/local-models":
+            return json(await localModels(body.baseUrl));
+          case "/api/connect/openrouter":
             if (typeof body.model !== "string" || !body.model.trim() || body.model.length > 200)
               throw fail("Enter an OpenRouter model ID.");
+            generation++;
+            return json({ url: login.start("http://" + req.headers.host, chat.id, body.model.trim()) });
+          case "/api/settings": {
+            if (typeof body.model !== "string" || !body.model.trim() || body.model.length > 200)
+              throw fail("Enter a model ID.");
+            if (body.provider && !["openrouter", "local"].includes(body.provider)) throw fail("Unknown model provider.");
             if (body.key !== undefined && typeof body.key !== "string") throw fail("Invalid key.");
-            model = body.model.trim();
-            if (body.key !== undefined) key = body.key.trim();
-            return json({ model, connected: Boolean(key || streamFn) });
+            if (body.provider === "local") {
+              const endpoint = localEndpoint(body.baseUrl);
+              const ids = await localModels(endpoint);
+              if (!ids.includes(body.model.trim())) throw fail("Select a model installed on this server.");
+              baseUrl = endpoint;
+              localModel = body.model.trim();
+              provider = "local";
+            } else {
+              model = body.model.trim();
+              if (body.key !== undefined) key = body.key.trim();
+              provider = "openrouter";
+            }
+            generation++;
+            login.reset();
+            return json(settings());
+          }
           case "/api/start":
             return json({ id: await launch(body, chat) }, 202);
           case "/api/stop":
@@ -295,6 +343,7 @@ export async function startWorkspace({ folder, output = defaultStore, port = 431
   });
   server.shutdown = async () => {
     stop();
+    compute.close();
     server.close();
     server.closeIdleConnections();
     await operation;

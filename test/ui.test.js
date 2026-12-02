@@ -3,14 +3,126 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import http from "node:http";
+import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { setTimeout as wait } from "node:timers/promises";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { startWorkspace } from "../src/ui-server.js";
 import { searchHistory } from "../src/history.js";
 
-async function fixture(t, streamFn) {
+test("OpenRouter PKCE keeps its key on the server and rejects a replay", async t => {
+  let verifier;
+  const { origin, get, post } = await fixture(t, undefined, { exchange: async (url, init) => {
+    assert.equal(url, "https://openrouter.ai/api/v1/auth/keys");
+    verifier = JSON.parse(init.body).code_verifier;
+    return Response.json({ key: "router-secret" });
+  } });
+  const { url } = await (await post("/api/connect/openrouter", { model: "custom/model" })).json();
+  const params = new URL(url).searchParams;
+  const callback = new URL(params.get("callback_url"));
+  const visit = state => fetch(callback.href + "?code=abc&state=" + state, { redirect: "manual" });
+  assert.equal((await visit("wrong")).status, 400);
+  const ok = await visit(params.get("state"));
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get("location"), origin + "/?chat=1");
+  assert.equal(createHash("sha256").update(verifier).digest("base64url"), params.get("code_challenge"));
+  const state = await get("/api/workspace");
+  assert.equal(state.model, "custom/model");
+  assert.equal(state.connected, true);
+  assert.ok(!JSON.stringify(state).includes("router-secret"));
+  assert.equal((await visit(params.get("state"))).status, 400);
+});
+
+test("Pi streams from a local model and uses its tools without sending a router credential", async t => {
+  const calls = [];
+  const local = http.createServer(async (req, res) => {
+    if (req.url === "/v1/models") {
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({ data: [{ id: "test-local" }] }));
+    }
+    assert.equal(req.url, "/v1/chat/completions");
+    assert.equal(req.headers.authorization, "Bearer local");
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    const input = JSON.parse(data);
+    calls.push(input);
+    const first = calls.length === 1;
+    const delta = first ? { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function",
+      function: { name: "test_parameter", arguments: JSON.stringify({ name: "degree", value: 2 }) } }] } :
+      { role: "assistant", content: "The paired run is complete." };
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    for (const [part, finish_reason] of [[delta, null], [{}, first ? "tool_calls" : "stop"]])
+      res.write("data: " + JSON.stringify({ id: "local-id", model: "test-local", object: "chat.completion.chunk",
+        created: 10, choices: [{ index: 0, delta: part, finish_reason }] }) + "\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise(resolve => local.listen(0, "127.0.0.1", resolve));
+  t.after(() => local.close());
+  const baseUrl = "http://127.0.0.1:" + local.address().port + "/v1";
+  const { get, post, until } = await fixture(t);
+  await post("/api/settings", { key: "router-only", model: "custom/model" });
+  assert.equal((await post("/api/local-models", { baseUrl: "https://example.com/v1" })).status, 400);
+  assert.deepEqual(await (await post("/api/local-models", { baseUrl })).json(), ["test-local"]);
+  assert.equal((await post("/api/settings", { provider: "local", model: "missing", baseUrl })).status, 400);
+  assert.equal((await post("/api/settings", { provider: "local", model: "test-local", baseUrl })).status, 200);
+  assert.equal((await post("/api/start", { mode: "agent", idea: "Test degree 2", seeds: [1] })).status, 202);
+  const { job } = await until(s => s.job.status !== "running");
+  assert.equal(job.status, "complete", job.phase);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.model === "test-local"));
+  assert.equal((await get("/api/review?id=" + job.runId)).pairs.length, 1);
+});
+
+test("both cloud targets require connection and approval and return verifiable worker logs", async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "worker-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const plans = [];
+  function spawnBridge(action, provider) {
+    // Replace the provider allocation with a local process running the exact uploaded command.
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
+      stderr: new PassThrough(), kill() {} });
+    const close = code => { child.stdout.end(); child.stderr.end(); child.emit("close", code); };
+    if (action !== "run") setImmediate(() => close(0));
+    else child.stdin.once("data", bytes => {
+      const plan = JSON.parse(bytes);
+      plans.push({ provider, plan });
+      const proc = spawn(process.execPath, plan.command.slice(1), {
+        env: { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir }, windowsHide: true });
+      proc.stdout.pipe(child.stdout, { end: false });
+      proc.stderr.pipe(child.stderr, { end: false });
+      proc.on("close", close);
+    });
+    return child;
+  }
+  const { post, get, until } = await fixture(t, undefined, { spawnBridge });
+  for (const [provider, machine] of [["modal", "T4"], ["huggingface", "t4-small"]]) {
+    const compute = { provider, machine, minutes: 2, image: "node:22-bookworm", approved: true };
+    const body = { mode: "compare", seeds: [2], parameter: "degree", value: 2, compute };
+    assert.equal((await post("/api/start", body)).status, 400);
+    await post("/api/compute", { provider, action: "login" });
+    for (let i = 0; i < 20 && (await get("/api/compute"))[provider].status !== "connected"; i++) await wait(10);
+    assert.equal((await post("/api/start", { ...body, compute: { ...compute, approved: false } })).status, 400);
+    const before = plans.length;
+    assert.equal((await post("/api/start", body)).status, 202);
+    const { job } = await until(s => s.job.status !== "running");
+    assert.equal(job.status, "complete", job.phase);
+    const result = await get("/api/review?id=" + job.runId);
+    assert.equal(result.runtime.provider, provider);
+    assert.equal(result.pairs.length, 1);
+    assert.equal(result.curves.length, 2);
+    assert.equal(plans.length - before, 2);
+    assert.equal(plans.at(-1).plan.seconds, 120);
+    await post("/api/compute", { provider, action: "disconnect" });
+    assert.equal((await get("/api/compute"))[provider].status, "disconnected");
+  }
+});
+
+async function fixture(t, streamFn, options) {
   const output = await mkdtemp(path.join(tmpdir(), "research-ui-"));
-  const server = await startWorkspace({ output, port: 0, streamFn });
+  const server = await startWorkspace({ output, port: 0, streamFn, ...options });
   t.after(async () => {
     await server.shutdown();
     await rm(output, { recursive: true, force: true });

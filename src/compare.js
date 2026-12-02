@@ -10,7 +10,7 @@ import { changesBetween } from "./history.js";
 export { readProject, withParameter } from "./project.js";
 
 export async function compare(baseline, candidate, { seeds = [1], output = ".deep-reasercher",
-  onEvent = () => {}, signal, origin = null } = {}) {
+  onEvent = () => {}, signal, origin = null, measureRun = measure, runtime } = {}) {
   validateSeeds(seeds);
   const spec = baseline.spec;
   for (const field of ["metric", "direction", "protocol", "minimumGain", "command", "timeoutSeconds", "fixedFiles"]) {
@@ -27,7 +27,7 @@ export async function compare(baseline, candidate, { seeds = [1], output = ".dee
   const report = { format: 1, status: "running", protocol: spec.protocol, metric: spec.metric,
     direction: spec.direction, seeds: [...seeds], minimumGain: spec.minimumGain,
     revisions: { baseline: revision(baseline), candidate: revision(candidate) },
-    runtime: { node: process.version, platform: process.platform, arch: process.arch },
+    runtime: runtime ?? { node: process.version, platform: process.platform, arch: process.arch },
     changes: changesBetween(baseline, candidate), origin, startedAt: new Date().toISOString(), pairs: [] };
   async function persist() {
     await writeFile(path.join(dir, "report.tmp"), JSON.stringify(report, null, 2) + "\n");
@@ -46,7 +46,7 @@ export async function compare(baseline, candidate, { seeds = [1], output = ".dee
           onEvent({ type: "start", side, seed, dir });
           await saveProject(project, cwd);
           let points = [];
-          pair[side] = await measure(project.spec, cwd, seed, path.join(dir, side + "-" + seed + ".log"), signal, point => {
+          pair[side] = await measureRun(project.spec, cwd, seed, path.join(dir, side + "-" + seed + ".log"), signal, point => {
             if (points.length && point.step <= points.at(-1).step) return;
             if (points.length >= 512) points = points.filter((_, i) => i % 2 === 0);
             points.push(point);

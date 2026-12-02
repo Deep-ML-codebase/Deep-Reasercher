@@ -100,10 +100,88 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && panel && !document.querySelector("dialog[open]")) closePanel();
 });
 function settingsState() {
-  $("modelBtn").textContent = workspace.connected ? workspace.model : "Connect OpenRouter";
+  $("modelBtn").textContent = workspace.connected ? workspace.model : "Choose model";
+  $("provider").value = workspace.provider;
+  $("endpoint").value = workspace.baseUrl;
+  modelFields();
   $("model").value = workspace.model;
-  $("key").placeholder = workspace.connected ? "Keep current key" : "sk-or-…";
+  $("key").placeholder = workspace.routerConnected ? "Keep current key" : "sk-or-…";
 }
+function modelFields() {
+  const local = $("provider").value === "local";
+  $("routerSettings").hidden = local;
+  $("localSettings").hidden = !local;
+  $("model").value = local ? workspace.localModel : workspace.routerModel;
+  $("models").replaceChildren();
+}
+$("provider").onchange = modelFields;
+$("discover").onclick = async () => {
+  const message = $("config").querySelector(".dialog-error");
+  try {
+    const models = await api("local-models", { baseUrl: $("endpoint").value });
+    $("models").replaceChildren(...models.map(id => option(id, id)));
+    if (!models.includes($("model").value)) $("model").value = models[0] || "";
+    message.textContent = models.length ? models.length + " installed model(s) available." : "Load a model in your server first.";
+  } catch (error) { message.textContent = error.message; }
+};
+$("routerLogin").onclick = async () => {
+  try { location.assign((await api("connect/openrouter", { model: $("model").value })).url); }
+  catch (error) { $("config").querySelector(".dialog-error").textContent = error.message; }
+};
+let computeTarget = { provider: "local" }, computeTimer;
+function computeFields() {
+  const target = $("target").value, local = target === "local";
+  $("cloudFields").hidden = local;
+  if (local) return;
+  const state = workspace.compute[target], connected = state.status === "connected", pending = state.status === "pending";
+  $("computeStatus").textContent = state.error || (pending ? "Waiting for provider authorization…" +
+    (state.code ? " Enter code " + state.code + "." : "") : connected ? "Account connected" : "Connect your compute account.");
+  $("signInUrl").hidden = !state.url;
+  if (state.url) $("signInUrl").href = state.url;
+  $("connectCompute").hidden = $("existingCompute").hidden = pending || connected;
+  $("disconnectCompute").hidden = !pending && !connected;
+  $("disconnectCompute").textContent = pending ? "Cancel sign-in" : "Disconnect";
+}
+function selectTarget() {
+  $("machine").replaceChildren(...(workspace.hardware[$("target").value] || []).map(id => option(id, id)));
+  computeFields();
+}
+$("target").onchange = selectTarget;
+async function refreshCompute() {
+  workspace.compute = await api("compute");
+  computeFields();
+}
+function showCompute() {
+  $("target").value = computeTarget.provider;
+  selectTarget();
+  if (computeTarget.machine) $("machine").value = computeTarget.machine;
+  $("minutes").value = computeTarget.minutes || 2;
+  $("image").value = computeTarget.image || "node:22-bookworm";
+  showDialog("computeDialog");
+  const refresh = () => refreshCompute().catch(error => { $("computeStatus").textContent = error.message; });
+  refresh();
+  clearInterval(computeTimer);
+  computeTimer = setInterval(refresh, 1500);
+}
+$("computeDialog").onclose = () => clearInterval(computeTimer);
+$("computeBtn").onclick = $("openCompute").onclick = $("runCompute").onclick = showCompute;
+for (const [id, action] of [["connectCompute", "login"], ["existingCompute", "verify"], ["disconnectCompute", "disconnect"]]) {
+  $(id).onclick = async () => {
+    try { workspace.compute = await api("compute", { provider: $("target").value, action }); computeFields(); }
+    catch (error) { $("computeStatus").textContent = error.message; }
+  };
+}
+$("computeForm").onsubmit = e => {
+  e.preventDefault();
+  const provider = $("target").value;
+  if (provider !== "local" && workspace.compute[provider].status !== "connected") {
+    $("computeDialog").querySelector(".dialog-error").textContent = "Connect this account first.";
+    return;
+  }
+  computeTarget = { provider, machine: $("machine").value, minutes: Number($("minutes").value), image: $("image").value.trim() };
+  $("computeBtn").textContent = $("runCompute").textContent = "Compute · " + $("target").selectedOptions[0].text;
+  $("computeDialog").close();
+};
 function showDialog(id) {
   const dlg = $(id);
   dlg.querySelector(".dialog-error").textContent = "";
@@ -328,7 +406,7 @@ function render() {
   $("runLabel").textContent = live()
     ? (job.runId || "New run") + " · " + workspace.metric
     : details
-      ? details.id + " · " + details.metric
+      ? details.id + " · " + details.metric + (details.runtime?.provider ? " · " + details.runtime.provider + " / " + details.runtime.hardware : "")
       : selected
         ? "Loading saved run…"
         : workspace?.metric || "";
@@ -476,6 +554,13 @@ function valueOptions() {
   $("baselineValue").textContent = "Baseline value: " + String(current);
 }
 async function start(body) {
+  if (body.mode !== "ask" && computeTarget.provider !== "local") {
+    const count = body.seeds.length * 2;
+    if (!confirm("Send the experiment source to " + computeTarget.provider + " and approve up to " +
+      count + " billed " + computeTarget.machine + " jobs, limited to " + computeTarget.minutes +
+      " minutes each?")) throw new Error("Cloud comparison cancelled.");
+    body.compute = { ...computeTarget, approved: true };
+  }
   alertText("");
   $("sendBtn").disabled = true;
   $("newBtn").disabled = true;
@@ -534,7 +619,8 @@ $("settings").onsubmit = async (e) => {
   try {
     Object.assign(
       workspace,
-      await api("settings", { model: $("model").value, key: $("key").value || undefined }),
+      await api("settings", { provider: $("provider").value, model: $("model").value,
+        baseUrl: $("endpoint").value, key: $("provider").value === "openrouter" ? $("key").value || undefined : undefined }),
     );
     $("key").value = "";
     settingsState();

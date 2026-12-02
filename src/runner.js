@@ -4,7 +4,8 @@ import path from "node:path";
 
 function childEnvironment(seed) {
   const env = { DEEP_REASERCHER_SEED: String(seed), PYTHONHASHSEED: String(seed) };
-  for (const key of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "VIRTUAL_ENV"]) {
+  for (const key of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "VIRTUAL_ENV",
+    "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "CUDA_HOME", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   return env;

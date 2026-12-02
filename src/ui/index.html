@@ -52,7 +52,8 @@
                   <button type="button" id="ideaMode" aria-pressed="true">Test an idea</button
                   ><button type="button" id="askMode" aria-pressed="false">Ask results</button>
                 </div>
-                <button type="button" id="modelBtn" class="model">Connect OpenRouter</button>
+                <button type="button" id="modelBtn" class="model">Choose model</button>
+                <button type="button" id="computeBtn">Compute · Local</button>
               </div>
               <button id="sendBtn" class="primary">Send ↑</button>
             </div>
@@ -150,19 +151,53 @@
     <dialog id="config">
       <form id="settings">
         <div class="section-head">
-          <h2>Agent settings</h2>
+          <h2>Settings</h2>
           <button type="button" class="close" aria-label="Close settings">×</button>
         </div>
-        <label for="model">OpenRouter model ID</label><input id="model" required maxlength="200" />
+        <label for="provider">Pi model provider</label>
+        <select id="provider"><option value="openrouter">OpenRouter</option><option value="local">Local model</option></select>
+        <div id="localSettings" hidden>
+          <label for="endpoint">Local server URL</label><input id="endpoint" value="http://127.0.0.1:11434/v1" />
+          <p class="hint">Start Ollama with a tool-capable model, or start LM Studio’s local server and use http://127.0.0.1:1234/v1.</p>
+          <button type="button" id="discover">Load installed models</button>
+        </div>
+        <label for="model">Model ID</label><input id="model" list="models" required maxlength="200" /><datalist id="models"></datalist>
+        <div id="routerSettings">
+        <button type="button" id="routerLogin">Connect with OpenRouter</button>
+        <details><summary>Use an API key</summary>
         <label for="key">OpenRouter API key</label
         ><input id="key" type="password" autocomplete="off" placeholder="sk-or-…" />
         <p class="hint">
           The local server keeps your key in memory for this session. Pi requests use your OpenRouter account.
         </p>
-        <button class="primary">Save settings</button>
+        </details></div>
+        <button class="primary">Save model</button>
         <p class="dialog-error" role="alert"></p>
+        <hr /><button type="button" id="openCompute">Compute connections</button>
       </form>
     </dialog>
+    <dialog id="computeDialog"><form id="computeForm">
+      <div class="section-head"><h2>Experiment compute</h2><button type="button" class="close" aria-label="Close compute">×</button></div>
+      <label for="target">Run experiments on</label>
+      <select id="target"><option value="local">This computer</option><option value="huggingface">Hugging Face Jobs</option><option value="modal">Modal</option></select>
+      <div id="cloudFields" hidden>
+        <p id="computeStatus" role="status"></p>
+        <details><summary>Set up cloud compute</summary>
+          <p class="hint">From the checkout, install the provider SDKs with <code>uv venv</code> and <code>uv pip install -r requirements-compute.txt</code>. Then connect your account here.</p>
+        </details>
+        <a id="signInUrl" target="_blank" rel="noreferrer" hidden>Open provider sign-in ↗</a>
+        <button type="button" id="connectCompute">Connect account</button>
+        <button type="button" id="existingCompute">Use existing CLI login</button>
+        <button type="button" id="disconnectCompute" hidden>Disconnect</button>
+        <label for="machine">Hardware</label><select id="machine"></select>
+        <label for="minutes">Maximum time per job</label><select id="minutes">
+        <option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option>
+        <option value="30">30 minutes</option><option value="60">60 minutes</option></select>
+        <label for="image">Container image</label><input id="image" value="node:22-bookworm" />
+        <p class="hint">The image must include Node.js 22 and your experiment’s dependencies. Each version uses one job per seed, billed to your provider account.</p>
+      </div>
+      <button class="primary">Use for experiments</button><p class="dialog-error" role="alert"></p>
+    </form></dialog>
     <dialog id="newRun">
       <form id="runForm">
         <div class="section-head">
@@ -175,7 +210,7 @@
         ><select id="value"></select>
         <p id="baselineValue" class="hint"></p>
         <label for="seeds">Matched seeds</label><input id="seeds" value="11,22,33,44,55" required />
-        <p class="hint">Each version runs once per seed on this computer.</p>
+        <p class="hint">Each version runs once per seed.</p><button type="button" id="runCompute">Compute · Local</button>
         <button id="runBtn" class="primary">Run comparison</button>
         <p class="dialog-error" role="alert"></p>
       </form>
